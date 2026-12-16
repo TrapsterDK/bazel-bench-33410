@@ -16,6 +16,9 @@ permissions:
   contents: read
 
 env:
+  # Keep Git Bash from rewriting arguments like //src:bazel into Windows paths.
+  MSYS_NO_PATHCONV: "1"
+  MSYS2_ARG_CONV_EXCL: "*"
   BAZEL_REPO: TrapsterDK/bazel
   # A: upstream master at the merge base of #33410
   SHA_A: 241f456ccc8c3114e1459b4e915d8a2573e27221

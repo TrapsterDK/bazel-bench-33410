@@ -20,7 +20,8 @@
 set -u
 
 BINDIR=$1 WS=$2 OUT=$3 SHARD=$4 ROUNDS=$5
-HERE=$(cd "$(dirname "$0")" && pwd)
+# A path that the native Python on Windows understands too.
+HERE=$(cd "$(dirname "$0")" && { pwd -W 2>/dev/null || pwd; })
 VARIANTS=(A B C D)
 SCENARIOS=(hits partial local cold)
 TARGETS=(//:protobuf //java/core:core //java/util:util)
