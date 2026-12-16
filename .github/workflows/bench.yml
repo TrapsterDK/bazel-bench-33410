@@ -11,6 +11,9 @@ on:
       rounds:
         description: Rounds per job
         default: "1"
+      oses:
+        description: Comma-separated runner images to benchmark on
+        default: "windows-latest,ubuntu-latest"
 
 permissions:
   contents: read
@@ -37,15 +40,19 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       shards: ${{ steps.s.outputs.shards }}
+      oses: ${{ steps.s.outputs.oses }}
     steps:
       - id: s
-        run: echo "shards=$(python3 -c 'import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))' '${{ inputs.shards }}')" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "shards=$(python3 -c 'import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))' '${{ inputs.shards }}')" >> "$GITHUB_OUTPUT"
+          echo "oses=$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1].split(",")))' '${{ inputs.oses }}')" >> "$GITHUB_OUTPUT"
 
   build:
+    needs: setup
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: ${{ fromJSON(needs.setup.outputs.oses) }}
         variant: [A, B, C, D]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 240
@@ -96,7 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        os: ${{ fromJSON(needs.setup.outputs.oses) }}
         shard: ${{ fromJSON(needs.setup.outputs.shards) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 350
@@ -130,14 +137,25 @@ jobs:
       - name: Start bazel-remote
         shell: bash
         run: |
-          go install "github.com/buchgr/bazel-remote/v2@$BAZEL_REMOTE_VERSION"
-          br=$(go env GOPATH)/bin/bazel-remote
-          if [[ "$RUNNER_OS" == Windows ]]; then br=$(cygpath -u "$br").exe; fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # bazel-remote refuses to compile for Windows because replacing or
+            # evicting open files fails there. This benchmark writes each key
+            # once into a cache far larger than the workload, so neither case
+            # happens; build it with the guard replaced by a no-op.
+            git clone -q --depth 1 -b "$BAZEL_REMOTE_VERSION" https://github.com/buchgr/bazel-remote.git "$RUNNER_TEMP/brsrc"
+            printf '//go:build windows\n\npackage rlimit\n\nfunc Raise() {}\n' > "$RUNNER_TEMP/brsrc/utils/rlimit/rlimit_windows.go"
+            (cd "$RUNNER_TEMP/brsrc" && CGO_ENABLED=0 go build -o bazel-remote.exe .)
+            br="$RUNNER_TEMP/brsrc/bazel-remote.exe"
+          else
+            go install "github.com/buchgr/bazel-remote/v2@$BAZEL_REMOTE_VERSION"
+            br=$(go env GOPATH)/bin/bazel-remote
+          fi
           mkdir -p "$RUNNER_TEMP/cas"
           nohup "$br" --dir "$RUNNER_TEMP/cas" --max_size 40 --storage_mode uncompressed \
             --grpc_address 127.0.0.1:9092 --http_address 127.0.0.1:9090 \
             > "$RUNNER_TEMP/bazel-remote.log" 2>&1 &
           for i in $(seq 30); do curl -sf http://127.0.0.1:9090/status && break; sleep 1; done
+          curl -sf http://127.0.0.1:9090/status >/dev/null || { cat "$RUNNER_TEMP/bazel-remote.log"; exit 1; }
       - name: Fetch workload (protobuf)
         shell: bash
         run: |

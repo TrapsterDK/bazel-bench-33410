@@ -29,7 +29,7 @@ closed.
 protobuf v37.0: `//:protobuf //java/core:core //java/util:util`, about 1,300 actions (C++ compiles
 in the target and exec configuration for `protoc`, Java compiles that depend on generated code),
 with protobuf's own `.bazelrc` (clang-cl on Windows). A local
-[bazel-remote](https://github.com/buchgr/bazel-remote) serves as the gRPC remote cache.
+[bazel-remote](https://github.com/buchgr/bazel-remote) v2.6.4 serves as the gRPC remote cache. Upstream refuses to build it for Windows (evicting or replacing open files fails there); the workflow builds it with that guard removed, which is safe here because every key is written once and the cache never evicts.
 
 ## Scenarios
 
