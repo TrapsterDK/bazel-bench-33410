@@ -113,6 +113,16 @@ jobs:
           git config --global core.autocrlf false
           git config --global core.longpaths true
           "BAZEL_SH=C:\Program Files\Git\bin\bash.exe" >> $env:GITHUB_ENV
+      # protobuf builds with clang-cl on Windows. The windows-latest image pairs
+      # LLVM 20 with a Visual Studio 18 STL that requires Clang 22 or newer
+      # ("error STL1000: Unexpected compiler version"), so install a pinned
+      # LLVM over it.
+      - if: runner.os == 'Windows'
+        run: |
+          choco install llvm --version 22.1.8 -y --force --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & "C:\Program Files\LLVM\bin\clang-cl.exe" --version
+          "BAZEL_LLVM=C:\Program Files\LLVM" >> $env:GITHUB_ENV
       # Ubuntu 24.04 restricts unprivileged user namespaces, which linux-sandbox needs.
       - if: runner.os == 'Linux'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0

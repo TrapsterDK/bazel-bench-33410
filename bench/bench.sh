@@ -90,12 +90,17 @@ run() {
   (cd "$WS" && bz "$v" "$ob" clean --expunge) > /dev/null 2>&1
   rm -rf "$ob"
   sleep 5
+  LAST_LOG=$log
+  return "$rc"
 }
 
 # Warm-up: extracts each binary's install base, fills the repository cache and,
 # with the first binary, the remote cache. The other binaries should then get
 # only cache hits, which checks that they share action keys.
-for v in "${VARIANTS[@]}"; do run 0 warm "$v"; done
+# A failing warm-up means the setup is broken, so stop instead of timing failures.
+for v in "${VARIANTS[@]}"; do
+  run 0 warm "$v" || { grep -a -E '^ERROR|error' "$LAST_LOG" | head -20; exit 1; }
+done
 
 for r in $(seq "$ROUNDS"); do
   for si in "${!SCENARIOS[@]}"; do
@@ -103,7 +108,7 @@ for r in $(seq "$ROUNDS"); do
     # takes every position equally often across jobs.
     off=$(( (SHARD + r + si) % ${#VARIANTS[@]} ))
     for i in "${!VARIANTS[@]}"; do
-      run "$r" "${SCENARIOS[$si]}" "${VARIANTS[$(( (i + off) % ${#VARIANTS[@]} ))]}"
+      run "$r" "${SCENARIOS[$si]}" "${VARIANTS[$(( (i + off) % ${#VARIANTS[@]} ))]}" || true
     done
   done
 done
