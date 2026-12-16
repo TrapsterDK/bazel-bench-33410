@@ -40,8 +40,12 @@ RES=$OUT/results.tsv
 
 COMMON=(
   --color=no --curses=no --noshow_progress
+  # Keep every profile event; the slim profile merges short ones.
+  --noslim_profile
   --repository_cache="$ROOT/repo"
   --java_runtime_version=remotejdk_21 --tool_java_runtime_version=remotejdk_21
+  # At v37.0 the protoc version check expects "37.0-dev" and fails against the protoc it builds.
+  --@com_google_protobuf//bazel/flags:allow_nonstandard_protoc=true
 )
 REMOTE=(--remote_cache=grpc://127.0.0.1:9092)
 SEQ=0
