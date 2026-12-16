@@ -132,6 +132,7 @@ jobs:
         run: |
           go install "github.com/buchgr/bazel-remote/v2@$BAZEL_REMOTE_VERSION"
           br=$(go env GOPATH)/bin/bazel-remote
+          if [[ "$RUNNER_OS" == Windows ]]; then br=$(cygpath -u "$br").exe; fi
           mkdir -p "$RUNNER_TEMP/cas"
           nohup "$br" --dir "$RUNNER_TEMP/cas" --max_size 40 --storage_mode uncompressed \
             --grpc_address 127.0.0.1:9092 --http_address 127.0.0.1:9090 \
