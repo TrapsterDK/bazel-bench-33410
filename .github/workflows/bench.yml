@@ -1,0 +1,173 @@
+# Benchmarks bazelbuild/bazel#33410 (Merkle tree build pool at Thread.MAX_PRIORITY).
+# See README.md for the binaries, workload and scenarios.
+name: bench
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: Benchmark jobs per OS (each runs ROUNDS rounds of every scenario and binary)
+        default: "6"
+      rounds:
+        description: Rounds per job
+        default: "1"
+
+permissions:
+  contents: read
+
+env:
+  BAZEL_REPO: TrapsterDK/bazel
+  # A: upstream master at the merge base of #33410
+  SHA_A: 241f456ccc8c3114e1459b4e915d8a2573e27221
+  # B: A + #33410 (the PR head, branch bench-33410-B)
+  SHA_B: 6d0a429212553fb40f9a0f699e29ee791a8f308f
+  # C: A + #33408 + #33409 + #32679 + #33353 (branch bench-33410-C)
+  SHA_C: 8bda7a63422b1e01f5ed355dcadb3743b62414d7
+  # D: C + #33410 (branch bench-33410-D)
+  SHA_D: 9e09ca5623af7e80e163cfb508486962451677f5
+  # Workload: protobuf v37.0
+  PROTOBUF_SHA: 0ff1aa5eaf4fca1b1c1c6c857182328d02c475b3
+  BAZEL_REMOTE_VERSION: v2.6.4
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.s.outputs.shards }}
+    steps:
+      - id: s
+        run: echo "shards=$(python3 -c 'import json,sys; print(json.dumps(list(range(int(sys.argv[1])))))' '${{ inputs.shards }}')" >> "$GITHUB_OUTPUT"
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        variant: [A, B, C, D]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - id: sha
+        shell: bash
+        run: echo "sha=${{ env[format('SHA_{0}', matrix.variant)] }}" >> "$GITHUB_OUTPUT"
+      # Each binary is built once per OS and SHA; reruns of this workflow reuse it.
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: bazel-bin-v1-${{ runner.os }}-${{ steps.sha.outputs.sha }}
+      - if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          "BAZEL_SH=C:\msys64\usr\bin\bash.exe" >> $env:GITHUB_ENV
+          C:\msys64\usr\bin\pacman.exe -S --noconfirm --needed zip unzip patch diffutils
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.BAZEL_REPO }}
+          ref: ${{ steps.sha.outputs.sha }}
+          path: src
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Build Bazel
+        shell: bash
+        working-directory: src
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            root=(--output_user_root=C:/bb); target=//src:bazel.exe; out=bazel.exe
+          else
+            root=(); target=//src:bazel; out=bazel
+          fi
+          bazel "${root[@]}" build -c opt --color=no --curses=no \
+            --repo_env=BAZEL_MSVC_RUNTIME_VISUAL_STUDIO_EULA=1 --repo_env=BAZEL_WINDOWS_SDK_EULA=1 \
+            "$target"
+          mkdir -p ../out && cp "bazel-bin/src/$out" ../out/
+          ../out/$out --nohome_rc --output_user_root="$RUNNER_TEMP/v" version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bazel-${{ runner.os }}-${{ matrix.variant }}
+          path: out/*
+
+  bench:
+    needs: [setup, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        shard: ${{ fromJSON(needs.setup.outputs.shards) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    steps:
+      - if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          "BAZEL_SH=C:\Program Files\Git\bin\bash.exe" >> $env:GITHUB_ENV
+      # Ubuntu 24.04 restricts unprivileged user namespaces, which linux-sandbox needs.
+      - if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - uses: actions/checkout@v4
+        with:
+          path: harness
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bazel-${{ runner.os }}-*
+          path: bins
+      - name: Arrange binaries
+        shell: bash
+        run: |
+          for v in A B C D; do
+            mv "bins/bazel-$RUNNER_OS-$v" "bins/$v"; chmod +x bins/$v/bazel*
+          done
+          ls -l bins/*
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - name: Start bazel-remote
+        shell: bash
+        run: |
+          go install "github.com/buchgr/bazel-remote/v2@$BAZEL_REMOTE_VERSION"
+          br=$(go env GOPATH)/bin/bazel-remote
+          mkdir -p "$RUNNER_TEMP/cas"
+          nohup "$br" --dir "$RUNNER_TEMP/cas" --max_size 40 --storage_mode uncompressed \
+            --grpc_address 127.0.0.1:9092 --http_address 127.0.0.1:9090 \
+            > "$RUNNER_TEMP/bazel-remote.log" 2>&1 &
+          for i in $(seq 30); do curl -sf http://127.0.0.1:9090/status && break; sleep 1; done
+      - name: Fetch workload (protobuf)
+        shell: bash
+        run: |
+          git init -q ws && cd ws
+          git fetch -q --depth 1 https://github.com/protocolbuffers/protobuf "$PROTOBUF_SHA"
+          git checkout -q FETCH_HEAD
+      - name: Bench
+        shell: bash
+        run: harness/bench/bench.sh "$PWD/bins" "$PWD/ws" "$RUNNER_TEMP/res" "${{ matrix.shard }}" "${{ inputs.rounds }}"
+      - if: always()
+        shell: bash
+        run: cp "$RUNNER_TEMP/bazel-remote.log" "$RUNNER_TEMP/res/" || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: res-${{ runner.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/res
+
+  summarize:
+    needs: bench
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: res-*
+          path: res
+      - run: |
+          python3 bench/summarize.py res/*/results.tsv | tee summary.md >> "$GITHUB_STEP_SUMMARY"
+          awk 'FNR > 1 || NR == 1' res/*/results.tsv > all-results.tsv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: summary
+          path: |
+            summary.md
+            all-results.tsv
