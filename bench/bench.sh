@@ -94,6 +94,25 @@ run() {
   return "$rc"
 }
 
+# Download every external repository into the repository cache before timing
+# anything. Parallel jobs get "429 Too Many Requests" from Maven Central, so
+# retry with backoff; afterwards the measured builds read checksummed downloads
+# from the cache and never touch the network for them.
+prefetch() {
+  local ob=$ROOT/obfetch i
+  for i in 1 2 3 4 5 6; do
+    if (cd "$WS" && bz A "$ob" build --nobuild "${COMMON[@]}" "${TARGETS[@]}") > "$OUT/logs/prefetch_$i.log" 2>&1; then
+      (cd "$WS" && bz A "$ob" clean --expunge) > /dev/null 2>&1; rm -rf "$ob"
+      return 0
+    fi
+    grep -a '^ERROR' "$OUT/logs/prefetch_$i.log" | head -3
+    sleep $((i * 60))
+  done
+  return 1
+}
+prefetch || { echo "prefetch failed"; exit 1; }
+[[ -n "${BENCH_PREFETCH_ONLY:-}" ]] && exit 0
+
 # Warm-up: extracts each binary's install base, fills the repository cache and,
 # with the first binary, the remote cache. The other binaries should then get
 # only cache hits, which checks that they share action keys.

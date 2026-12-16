@@ -98,8 +98,47 @@ jobs:
           name: bazel-${{ runner.os }}-${{ matrix.variant }}
           path: out/*
 
-  bench:
+  # Fills the repository cache once per OS so the parallel bench jobs don't
+  # each download from Maven Central (which rate-limits them).
+  prefetch:
     needs: [setup, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.setup.outputs.oses) }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+          "BAZEL_SH=C:\Program Files\Git\bin\bash.exe" >> $env:GITHUB_ENV
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.os == 'Windows' && 'C:/b/repo' || '~/b/repo' }}
+          key: repo-v1-${{ runner.os }}-${{ env.PROTOBUF_SHA }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          path: harness
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: bazel-${{ runner.os }}-A
+          path: bins/A
+      - if: steps.cache.outputs.cache-hit != 'true'
+        name: Prefetch external repositories
+        shell: bash
+        env:
+          BENCH_PREFETCH_ONLY: "1"
+        run: |
+          chmod +x bins/A/bazel*
+          git init -q ws && (cd ws && git fetch -q --depth 1 https://github.com/protocolbuffers/protobuf "$PROTOBUF_SHA" && git checkout -q FETCH_HEAD)
+          harness/bench/bench.sh "$PWD/bins" "$PWD/ws" "$RUNNER_TEMP/res" 0 0
+
+  bench:
+    needs: [setup, prefetch]
     strategy:
       fail-fast: false
       matrix:
@@ -172,6 +211,11 @@ jobs:
           git init -q ws && cd ws
           git fetch -q --depth 1 https://github.com/protocolbuffers/protobuf "$PROTOBUF_SHA"
           git checkout -q FETCH_HEAD
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.os == 'Windows' && 'C:/b/repo' || '~/b/repo' }}
+          key: repo-v1-${{ runner.os }}-${{ env.PROTOBUF_SHA }}
+          fail-on-cache-miss: true
       - name: Bench
         shell: bash
         run: harness/bench/bench.sh "$PWD/bins" "$PWD/ws" "$RUNNER_TEMP/res" "${{ matrix.shard }}" "${{ inputs.rounds }}"
